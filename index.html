@@ -1,0 +1,776 @@
+<!--
+  CUTTING TABLE — batch cutouts, made in your browser.  (v3 — pen + Pencil)
+  ---------------------------------------------------------------------------
+  Drop in a pile of images and it lifts the subject off the background and
+  hands you clean transparent PNGs. Everything runs on your device — no image
+  is ever uploaded anywhere. Works on a laptop (mouse) and on iPad (Apple
+  Pencil + fingers).
+
+  IN THE LOUPE (click / tap any cutout):
+    • CUTOFF / EDGE   — erase faint semi-transparent haze, sharpen edges.
+    • STRAY BITS      — drop floating leftovers, or keep only the largest piece.
+    • ERASE / RESTORE — brush away or paint back by hand.
+    • PEN SELECT      — drop points around an area, close the loop, then
+                        "Erase inside" or "Keep only inside" (inverse).
+    • Pinch to zoom, two-finger drag to pan (iPad). Wheel to zoom (laptop).
+      Apple Pencil draws; fingers navigate; a resting palm is ignored.
+
+  Re-cutting is instant: the AI mask is computed once per image and everything
+  else re-cuts from it — the model never re-runs.
+
+  OPENING IT:
+    Laptop  — open the file in Chrome/Edge/Arc/Brave (or serve the folder with
+              python3 -m http.server 8000 and visit localhost:8000/cutting-table.html).
+    iPad    — host it once (see the note that came with this file) and open the
+              link in Safari/Chrome; after the first load it works offline.
+
+  MODEL: RMBG-1.4 via Transformers.js — free for personal / non-commercial use.
+  Swap MODEL_ID below to change it.
+-->
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Cutting Table</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --paper:#EDEBE4; --paper-2:#E3E0D6; --ink:#17130F; --ink-soft:#55504A;
+    --line:#C9C4B8; --mat-a:#D8D3C7; --mat-b:#CBC5B7;
+    --cut:#1F5C55; --cut-bright:#2C877C; --warn:#A8432B; --radius:3px;
+  }
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; height:100%; }
+  body{ background:var(--paper); color:var(--ink); font-family:"Space Grotesk", system-ui, sans-serif;
+    -webkit-font-smoothing:antialiased; display:flex; flex-direction:column; min-height:100%; }
+  body.locked{ overflow:hidden; }
+  button{ font-family:inherit; cursor:pointer; }
+  a{ color:var(--cut); }
+
+  header{ padding:22px 28px 16px; border-bottom:1.5px solid var(--ink); display:flex; align-items:flex-end; justify-content:space-between; gap:24px; flex-wrap:wrap; }
+  .wordmark{ display:flex; align-items:baseline; gap:14px; }
+  .wordmark h1{ font-size:26px; font-weight:700; letter-spacing:-0.02em; margin:0; }
+  .wordmark .sub{ font-family:"Space Mono", monospace; font-size:12px; color:var(--ink-soft); letter-spacing:0.02em; }
+  .privacy{ font-family:"Space Mono", monospace; font-size:11px; color:var(--ink-soft); max-width:280px; text-align:right; line-height:1.5; }
+  .privacy b{ color:var(--cut); font-weight:700; }
+
+  .controls{ display:flex; gap:26px; flex-wrap:wrap; align-items:flex-end; padding:14px 28px; border-bottom:1px solid var(--line); }
+  .field{ display:flex; flex-direction:column; gap:5px; }
+  .field label{ font-family:"Space Mono", monospace; font-size:10px; text-transform:uppercase; letter-spacing:0.12em; color:var(--ink-soft); }
+  .field .val{ color:var(--cut); }
+  select, .seg{ font-family:"Space Mono", monospace; font-size:12px; color:var(--ink); background:var(--paper-2); border:1px solid var(--line); border-radius:var(--radius); padding:7px 9px; }
+  .seg{ display:inline-flex; padding:2px; gap:2px; }
+  .seg button{ border:none; background:transparent; padding:5px 10px; font-size:12px; font-family:"Space Mono", monospace; color:var(--ink-soft); border-radius:2px; }
+  .seg button[aria-pressed="true"]{ background:var(--ink); color:var(--paper); }
+  .swatch-row{ display:flex; gap:6px; align-items:center; }
+  input[type="color"]{ width:30px; height:30px; padding:0; border:1px solid var(--line); border-radius:var(--radius); background:none; cursor:pointer; }
+  input[type="range"]{ -webkit-appearance:none; appearance:none; width:150px; height:24px; background:transparent; cursor:pointer; }
+  input[type="range"]::-webkit-slider-runnable-track{ height:2px; background:var(--line); }
+  input[type="range"]::-moz-range-track{ height:2px; background:var(--line); }
+  input[type="range"]::-webkit-slider-thumb{ -webkit-appearance:none; appearance:none; width:16px; height:16px; margin-top:-7px; border-radius:50%; background:var(--cut); border:2px solid var(--paper); }
+  input[type="range"]::-moz-range-thumb{ width:16px; height:16px; border-radius:50%; background:var(--cut); border:2px solid var(--paper); }
+
+  main{ flex:1; padding:20px 28px 28px; display:flex; flex-direction:column; }
+  .mat{ flex:1; min-height:340px; border:1.5px dashed var(--ink); border-radius:var(--radius); position:relative; overflow:auto;
+    background-color:var(--mat-a);
+    background-image:linear-gradient(45deg,var(--mat-b) 25%,transparent 25%),linear-gradient(-45deg,var(--mat-b) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,var(--mat-b) 75%),linear-gradient(-45deg,transparent 75%,var(--mat-b) 75%);
+    background-size:22px 22px; background-position:0 0,0 11px,11px -11px,-11px 0; transition:border-color .15s, box-shadow .15s; }
+  .mat.drag{ border-color:var(--cut-bright); box-shadow:inset 0 0 0 3px var(--cut-bright); }
+  .empty{ position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:14px; padding:24px; pointer-events:none; }
+  .empty .mark{ font-size:15px; font-weight:500; letter-spacing:-0.01em; background:var(--paper); padding:3px 10px; border-radius:2px; }
+  .empty .hint{ font-family:"Space Mono", monospace; font-size:12px; color:var(--ink-soft); background:var(--paper); padding:3px 10px; border-radius:2px; }
+  .browse{ pointer-events:auto; margin-top:2px; background:var(--ink); color:var(--paper); border:none; border-radius:var(--radius); padding:10px 18px; font-size:13px; font-weight:500; }
+  .browse:hover{ background:var(--cut); }
+  .grid{ display:grid; grid-template-columns:repeat(auto-fill, minmax(190px,1fr)); gap:16px; padding:16px; }
+  .card{ display:flex; flex-direction:column; gap:8px; }
+  .thumb{ position:relative; aspect-ratio:1; border-radius:2px; overflow:hidden; background-color:#fff; cursor:zoom-in;
+    background-image:linear-gradient(45deg,#e9e9e9 25%,transparent 25%),linear-gradient(-45deg,#e9e9e9 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e9e9e9 75%),linear-gradient(-45deg,transparent 75%,#e9e9e9 75%);
+    background-size:16px 16px; background-position:0 0,0 8px,8px -8px,-8px 0; display:flex; align-items:center; justify-content:center; box-shadow:0 1px 0 rgba(0,0,0,.06); }
+  .thumb img{ max-width:100%; max-height:100%; object-fit:contain; display:block; transition:transform .18s ease; filter:drop-shadow(0 6px 10px rgba(0,0,0,.18)); }
+  .card:hover .thumb img{ transform:translateY(-3px) scale(1.02); }
+  .thumb .editbadge{ position:absolute; left:8px; bottom:8px; font-family:"Space Mono", monospace; font-size:10px; letter-spacing:.08em; background:var(--ink); color:var(--paper); padding:3px 7px; border-radius:2px; opacity:0; transition:opacity .15s; }
+  .thumb:hover .editbadge{ opacity:1; }
+  .thumb .edited{ position:absolute; right:8px; top:8px; width:8px; height:8px; border-radius:50%; background:var(--cut-bright); box-shadow:0 0 0 2px var(--paper); display:none; }
+  .thumb .state{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-family:"Space Mono", monospace; font-size:11px; color:var(--ink-soft); background:rgba(237,235,228,.72); text-align:center; padding:8px; }
+  .thumb .state.err{ color:var(--warn); }
+  .spinner{ width:20px; height:20px; border:2px solid var(--line); border-top-color:var(--cut); border-radius:50%; animation:spin .8s linear infinite; margin:0 auto 8px; }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
+  .meta{ display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .fname{ font-family:"Space Mono", monospace; font-size:11px; color:var(--ink-soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mini{ border:1px solid var(--line); background:var(--paper); color:var(--ink); border-radius:2px; padding:3px 8px; font-size:11px; font-family:"Space Mono", monospace; white-space:nowrap; }
+  .mini:hover{ border-color:var(--cut); color:var(--cut); }
+
+  .actionbar{ display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:16px 28px; border-top:1.5px solid var(--ink); background:var(--paper-2); position:sticky; bottom:0; }
+  .count{ font-family:"Space Mono", monospace; font-size:12px; color:var(--ink-soft); }
+  .count b{ color:var(--ink); }
+  .grow{ flex:1; }
+  .btn{ border:1.5px solid var(--ink); background:var(--paper); color:var(--ink); border-radius:var(--radius); padding:11px 18px; font-size:13px; font-weight:500; }
+  .btn:hover:not(:disabled){ background:var(--ink); color:var(--paper); }
+  .btn.primary{ background:var(--cut); border-color:var(--cut); color:#fff; }
+  .btn.primary:hover:not(:disabled){ background:var(--cut-bright); border-color:var(--cut-bright); }
+  .btn:disabled{ opacity:.4; cursor:not-allowed; }
+  .btn.ghost{ border-color:var(--line); }
+
+  .boot{ position:fixed; inset:0; background:var(--paper); z-index:40; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; text-align:center; padding:24px; }
+  .boot.hidden{ display:none; }
+  .boot h2{ font-size:20px; margin:0; font-weight:700; letter-spacing:-0.01em; }
+  .boot p{ font-family:"Space Mono", monospace; font-size:12px; color:var(--ink-soft); max-width:360px; line-height:1.6; margin:0; }
+  .boot .bignum{ font-family:"Space Mono", monospace; font-size:12px; color:var(--cut); }
+  .boot.err h2{ color:var(--warn); }
+
+  /* loupe */
+  .loupe{ position:fixed; inset:0; z-index:30; background:rgba(23,19,15,.55); backdrop-filter:blur(3px); display:none; }
+  .loupe.open{ display:flex; }
+  .loupe-inner{ margin:auto; width:min(1180px,96vw); height:min(90vh,920px); background:var(--paper); border:1.5px solid var(--ink); border-radius:var(--radius); display:flex; overflow:hidden; box-shadow:0 30px 80px rgba(0,0,0,.4); }
+  .stage{ flex:1; position:relative; display:flex; align-items:center; justify-content:center; padding:22px; overflow:hidden; touch-action:none;
+    background-color:var(--mat-a);
+    background-image:linear-gradient(45deg,var(--mat-b) 25%,transparent 25%),linear-gradient(-45deg,var(--mat-b) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,var(--mat-b) 75%),linear-gradient(-45deg,transparent 75%,var(--mat-b) 75%);
+    background-size:26px 26px; background-position:0 0,0 13px,13px -13px,-13px 0; }
+  .stage canvas.preview{ max-width:100%; max-height:100%; object-fit:contain; box-shadow:0 8px 24px rgba(0,0,0,.22); display:block; touch-action:none; will-change:transform; }
+  .stage.draw canvas.preview{ cursor:crosshair; }
+  .zoompill{ position:absolute; left:16px; bottom:14px; display:flex; gap:8px; align-items:center; font-family:"Space Mono", monospace; font-size:11px; color:var(--ink-soft); background:var(--paper); border:1px solid var(--line); border-radius:20px; padding:5px 10px; }
+  .zoompill button{ border:none; background:transparent; color:var(--cut); font-family:inherit; font-size:11px; padding:0 2px; }
+  .brush-ring{ position:fixed; border:1.5px solid var(--cut-bright); border-radius:50%; pointer-events:none; transform:translate(-50%,-50%); display:none; mix-blend-mode:difference; z-index:31; }
+
+  .panel{ width:300px; flex:none; border-left:1.5px solid var(--ink); background:var(--paper-2); display:flex; flex-direction:column; }
+  .panel-head{ padding:16px 18px 12px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; }
+  .panel-head .t{ font-weight:700; font-size:15px; }
+  .panel-head .x{ border:none; background:transparent; font-size:18px; color:var(--ink-soft); line-height:1; padding:6px 8px; }
+  .panel-head .x:hover{ color:var(--warn); }
+  .panel-body{ padding:16px 18px; overflow-y:auto; flex:1; display:flex; flex-direction:column; gap:20px; }
+  .group{ display:flex; flex-direction:column; gap:10px; }
+  .group > .gl{ font-family:"Space Mono", monospace; font-size:10px; text-transform:uppercase; letter-spacing:.14em; color:var(--ink-soft); }
+  .row{ display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .row .rl{ font-size:13px; }
+  .row .rv{ font-family:"Space Mono", monospace; font-size:11px; color:var(--cut); min-width:40px; text-align:right; }
+  .rng{ width:100%; }
+  .toggle-row{ display:flex; gap:6px; }
+  .toggle-row.wrap{ flex-wrap:wrap; }
+  .toggle-row button{ flex:1; min-height:38px; border:1px solid var(--line); background:var(--paper); color:var(--ink-soft); border-radius:2px; padding:7px 6px; font-size:12px; font-family:"Space Mono", monospace; }
+  .toggle-row button[aria-pressed="true"]{ background:var(--ink); color:var(--paper); border-color:var(--ink); }
+  .actions2{ display:flex; gap:8px; }
+  .actions2 .btn{ flex:1; padding:10px 8px; font-size:12px; }
+  .hintline{ font-family:"Space Mono", monospace; font-size:10.5px; line-height:1.55; color:var(--ink-soft); }
+  .panel-foot{ padding:14px 18px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:10px; }
+  .nav-row{ display:flex; gap:10px; }
+  .nav-row .btn{ flex:1; padding:10px 10px; font-size:12px; }
+  .linkbtn{ background:none; border:none; color:var(--ink-soft); font-family:"Space Mono", monospace; font-size:11px; text-decoration:underline; padding:0; align-self:flex-start; }
+  .linkbtn:hover{ color:var(--warn); }
+
+  @media (max-width:820px){
+    .loupe-inner{ flex-direction:column; height:96vh; width:98vw; }
+    .panel{ width:100%; border-left:none; border-top:1.5px solid var(--ink); max-height:50%; }
+  }
+  @media (max-width:560px){
+    header{ padding:18px 16px 12px; } .controls{ padding:12px 16px; gap:16px; }
+    main{ padding:14px 16px 18px; } .actionbar{ padding:12px 16px; } .privacy{ text-align:left; }
+  }
+</style>
+
+<div class="boot" id="boot">
+  <div class="spinner" style="width:26px;height:26px;"></div>
+  <h2 id="bootTitle">Setting up the cutting table…</h2>
+  <p id="bootMsg">Loading the AI model. First time only — about 45&nbsp;MB, then it's cached on your device.</p>
+  <p class="bignum" id="bootDevice"></p>
+</div>
+
+<header>
+  <div class="wordmark">
+    <h1>Cutting&nbsp;Table</h1>
+    <span class="sub">drop → lift the subject → clean PNG · tap a cutout to fine-tune</span>
+  </div>
+  <div class="privacy">Runs entirely on your device.<br><b>No image ever leaves your computer.</b></div>
+</header>
+
+<div class="controls">
+  <div class="field">
+    <label>Background</label>
+    <div class="seg" id="bgSeg">
+      <button data-bg="transparent" aria-pressed="true">Transparent</button>
+      <button data-bg="white">White</button>
+      <button data-bg="color">Color</button>
+    </div>
+  </div>
+  <div class="field" id="colorField" style="display:none;">
+    <label>Fill color</label>
+    <div class="swatch-row"><input type="color" id="bgColor" value="#f2ede3"></div>
+  </div>
+  <div class="field">
+    <label>Cutoff <span class="val" id="cutoffVal">50</span></label>
+    <input type="range" id="cutoff" min="1" max="99" value="50">
+  </div>
+  <div class="field">
+    <label>Edge softness <span class="val" id="softVal">3</span></label>
+    <input type="range" id="soft" min="0" max="30" value="3">
+  </div>
+  <div class="field">
+    <label>Trim empty edges</label>
+    <div class="seg" id="trimSeg">
+      <button data-trim="on" aria-pressed="true">On</button>
+      <button data-trim="off">Off</button>
+    </div>
+  </div>
+  <div class="field">
+    <label>Max output size</label>
+    <select id="maxdim">
+      <option value="0">Original</option>
+      <option value="2400">2400px</option>
+      <option value="1600" selected>1600px</option>
+      <option value="1080">1080px</option>
+    </select>
+  </div>
+</div>
+
+<main>
+  <div class="mat" id="mat">
+    <div class="empty" id="empty">
+      <div class="mark">Lay your images on the table</div>
+      <div class="hint">drag &amp; drop a pile of files, or</div>
+      <button class="browse" id="browseBtn">Choose images</button>
+    </div>
+    <div class="grid" id="grid" style="display:none;"></div>
+  </div>
+</main>
+
+<div class="actionbar">
+  <span class="count" id="count">Nothing on the table yet</span>
+  <span class="grow"></span>
+  <button class="btn ghost" id="clearBtn" disabled>Clear table</button>
+  <button class="btn" id="zipBtn" disabled>Download all (.zip)</button>
+  <button class="btn primary" id="folderBtn" disabled>Save all to folder…</button>
+</div>
+
+<div class="loupe" id="loupe">
+  <div class="loupe-inner">
+    <div class="stage" id="stage">
+      <canvas class="preview" id="preview"></canvas>
+      <div class="zoompill"><span id="zoomLabel">100%</span><button id="fitBtn">Fit</button></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="t">Fine-tune</span><button class="x" id="loupeClose" title="Close">✕</button></div>
+      <div class="panel-body">
+        <div class="group">
+          <div class="gl">Matte</div>
+          <div class="row"><span class="rl">Cutoff</span><span class="rv" id="dCutoffV">50</span></div>
+          <input class="rng" type="range" id="dCutoff" min="1" max="99" value="50">
+          <div class="row"><span class="rl">Edge softness</span><span class="rv" id="dSoftV">3</span></div>
+          <input class="rng" type="range" id="dSoft" min="0" max="30" value="3">
+          <div class="hintline">Raise the cutoff to erase faint, semi-transparent haze. Lower it if real edges disappear.</div>
+        </div>
+
+        <div class="group">
+          <div class="gl">Stray bits</div>
+          <div class="toggle-row" id="strayMode">
+            <button data-stray="off" aria-pressed="true">Keep all</button>
+            <button data-stray="prune">Remove small</button>
+            <button data-stray="largest">Largest only</button>
+          </div>
+          <div class="row" id="strayAmtRow" style="display:none;"><span class="rl">Remove under</span><span class="rv" id="dStrayV">5%</span></div>
+          <input class="rng" type="range" id="dStray" min="1" max="40" value="5" style="display:none;">
+          <div class="hintline">Drops disconnected leftovers around the subject. "Largest only" keeps one piece.</div>
+        </div>
+
+        <div class="group">
+          <div class="gl">Tool</div>
+          <div class="toggle-row" id="toolMode">
+            <button data-tool="move" aria-pressed="true">Move</button>
+            <button data-tool="erase">Erase</button>
+            <button data-tool="restore">Restore</button>
+          </div>
+          <div class="toggle-row"><button data-tool="lasso" id="lassoBtn">Pen select</button></div>
+
+          <div id="brushControls" style="display:none;">
+            <div class="row"><span class="rl">Brush size</span><span class="rv" id="dBrushV">60</span></div>
+            <input class="rng" type="range" id="dBrush" min="8" max="320" value="60">
+            <div class="hintline">Erase paints away what the AI wrongly kept; Restore paints it back. On iPad, use the Pencil.</div>
+          </div>
+
+          <div id="lassoControls" style="display:none;">
+            <div class="hintline">Tap around an area to drop points. Tap the first point (or double-tap) to close the loop. Drag a point to adjust.</div>
+            <div class="actions2">
+              <button class="btn ghost" id="undoPt">Undo point</button>
+              <button class="btn ghost" id="clearPoly">Clear</button>
+            </div>
+            <div class="actions2">
+              <button class="btn" id="eraseInside" disabled>Erase inside</button>
+              <button class="btn primary" id="keepInside" disabled>Keep only inside</button>
+            </div>
+          </div>
+
+          <button class="linkbtn" id="resetEdits">Reset all fine-tuning on this image</button>
+        </div>
+      </div>
+      <div class="panel-foot">
+        <div class="nav-row"><button class="btn" id="prevBtn">‹ Prev</button><button class="btn" id="nextBtn">Next ›</button></div>
+        <button class="btn primary" id="downloadThis">Download this PNG</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="brush-ring" id="brushRing"></div>
+
+<input type="file" id="fileInput" accept="image/*" multiple hidden>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+
+<script type="module">
+  /* ===================== MODEL ===================== */
+  const MODEL_ID = 'briaai/RMBG-1.4';
+  const CDN_CANDIDATES = [
+    'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3/+esm',
+    'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.0/+esm',
+    'https://unpkg.com/@huggingface/transformers@3?module',
+  ];
+  const $ = (id)=>document.getElementById(id);
+  const boot=$('boot'), bootTitle=$('bootTitle'), bootMsg=$('bootMsg'), bootDevice=$('bootDevice');
+  let tf, model, processor;
+
+  async function loadLib(){
+    let e0; for(const u of CDN_CANDIDATES){ try{ return await import(u); }catch(e){ e0=e; console.warn('CDN failed', u, e); } }
+    throw e0 || new Error('Could not load model library.');
+  }
+  async function bootUp(){
+    try{
+      tf = await loadLib(); tf.env.allowLocalModels=false;
+      let device = ('gpu' in navigator) ? 'webgpu' : 'wasm';
+      bootDevice.textContent = device==='webgpu' ? 'Using your GPU (WebGPU) — fast.' : 'Using CPU (WASM) — a little slower, still fine.';
+      const initModel = (d)=>tf.AutoModel.from_pretrained(MODEL_ID,{ config:{model_type:'custom'}, device:d, dtype:'fp32' });
+      try{ model = await initModel(device); }
+      catch(e){ console.warn('WebGPU failed → WASM', e); device='wasm'; bootDevice.textContent='Using CPU (WASM) — a little slower, still fine.'; model = await initModel('wasm'); }
+      processor = await tf.AutoProcessor.from_pretrained(MODEL_ID,{ config:{
+        do_normalize:true, do_pad:false, do_rescale:true, do_resize:true,
+        image_mean:[0.5,0.5,0.5], image_std:[1,1,1], resample:2,
+        rescale_factor:0.00392156862745098, size:{ width:1024, height:1024 } }});
+      boot.classList.add('hidden');
+    }catch(err){
+      console.error(err); boot.classList.add('err'); boot.querySelector('.spinner').style.display='none';
+      bootTitle.textContent='Could not load the model.';
+      bootMsg.innerHTML='Your connection may be blocking the CDN. Try a different network, then reload. Details in the console (⌥⌘I).';
+      bootDevice.textContent='';
+    }
+  }
+  bootUp();
+
+  /* ===================== STATE ===================== */
+  const defaults = { bg:'transparent', color:'#f2ede3', trim:true, maxdim:1600, cutoff:50, soft:3 };
+  const items = [];
+  const grid=$('grid'), empty=$('empty'), mat=$('mat');
+
+  $('bgSeg').addEventListener('click', e=>{ const b=e.target.closest('button'); if(!b) return;
+    [...e.currentTarget.children].forEach(x=>x.setAttribute('aria-pressed', x===b));
+    defaults.bg=b.dataset.bg; $('colorField').style.display=defaults.bg==='color'?'':'none'; applyGlobalToAll(); });
+  $('trimSeg').addEventListener('click', e=>{ const b=e.target.closest('button'); if(!b) return;
+    [...e.currentTarget.children].forEach(x=>x.setAttribute('aria-pressed', x===b));
+    defaults.trim=b.dataset.trim==='on'; applyGlobalToAll(); });
+  $('bgColor').addEventListener('input', e=>{ defaults.color=e.target.value; if(defaults.bg==='color') applyGlobalToAll(); });
+  $('cutoff').addEventListener('input', e=>{ defaults.cutoff=+e.target.value; $('cutoffVal').textContent=e.target.value; applyGlobalDebounced(); });
+  $('soft').addEventListener('input', e=>{ defaults.soft=+e.target.value; $('softVal').textContent=e.target.value; applyGlobalDebounced(); });
+  $('maxdim').addEventListener('change', e=>{ defaults.maxdim=+e.target.value; });
+
+  let gTimer; function applyGlobalDebounced(){ clearTimeout(gTimer); gTimer=setTimeout(applyGlobalToAll,130); }
+  function applyGlobalToAll(){
+    for(const it of items){ if(it.status!=='done'||it.touched) continue;
+      it.s.cutoff=defaults.cutoff; it.s.soft=defaults.soft; it.s.bg=defaults.bg; it.s.color=defaults.color; it.s.trim=defaults.trim;
+      recut(it); refreshThumb(it); }
+    refreshBar();
+  }
+
+  /* ===================== INPUT ===================== */
+  $('browseBtn').addEventListener('click', ()=>$('fileInput').click());
+  $('fileInput').addEventListener('change', e=>addFiles(e.target.files));
+  ['dragenter','dragover'].forEach(ev=>mat.addEventListener(ev, e=>{ e.preventDefault(); mat.classList.add('drag'); }));
+  ['dragleave','drop'].forEach(ev=>mat.addEventListener(ev, e=>{ e.preventDefault(); if(ev==='drop'||e.target===mat) mat.classList.remove('drag'); }));
+  mat.addEventListener('drop', e=>addFiles([...(e.dataTransfer?.files||[])]));
+
+  function addFiles(list){
+    const files=[...list].filter(f=>f.type.startsWith('image/')); if(!files.length) return;
+    for(const f of files){
+      const it={ id:crypto.randomUUID(), name:f.name, file:f, srcURL:URL.createObjectURL(f), status:'queued',
+        W:0,H:0, mask:null, src:null, edit:null, touched:false, blob:null,
+        outName:f.name.replace(/\.[^.]+$/,'')+'-cutout.png',
+        s:{ bg:defaults.bg, color:defaults.color, trim:defaults.trim, cutoff:defaults.cutoff, soft:defaults.soft, stray:'off', strayAmt:5 } };
+      items.push(it); renderCard(it);
+    }
+    empty.style.display='none'; grid.style.display='grid'; refreshBar(); runQueue();
+  }
+
+  /* ===================== GRID ===================== */
+  function renderCard(it){
+    const card=document.createElement('div'); card.className='card'; card.dataset.id=it.id;
+    card.innerHTML=`<div class="thumb"><img alt=""><span class="edited" title="hand-tuned"></span><span class="editbadge">tap to fine-tune</span>
+      <div class="state"><div><div class="spinner"></div>queued</div></div></div>
+      <div class="meta"><span class="fname" title="${it.outName}">${it.outName}</span><button class="mini" disabled>PNG</button></div>`;
+    grid.appendChild(card);
+    card.querySelector('.thumb').addEventListener('click', ()=>{ if(it.status==='done') openLoupe(it); });
+    setCardState(it);
+  }
+  function setCardState(it){
+    const card=grid.querySelector(`[data-id="${it.id}"]`); if(!card) return;
+    const state=card.querySelector('.state'), mini=card.querySelector('.mini');
+    if(it.status==='queued'||it.status==='working'){ state.style.display='flex'; state.classList.remove('err');
+      state.innerHTML=`<div><div class="spinner"></div>${it.status==='working'?'lifting subject…':'queued'}</div>`; mini.disabled=true; }
+    else if(it.status==='error'){ state.style.display='flex'; state.classList.add('err');
+      state.innerHTML=`<div>couldn't read this image<br><span style="opacity:.7">try re-exporting as JPG/PNG</span></div>`; mini.disabled=true; }
+    else { state.style.display='none'; mini.disabled=false; mini.onclick=(e)=>{ e.stopPropagation(); downloadItem(it); }; refreshThumb(it); }
+  }
+  function refreshThumb(it){
+    const card=grid.querySelector(`[data-id="${it.id}"]`); if(!card) return;
+    const img=card.querySelector('img');
+    if(it.blob){ const u=URL.createObjectURL(it.blob); img.onload=()=>URL.revokeObjectURL(u); img.src=u; }
+    card.querySelector('.edited').style.display=it.touched?'block':'none';
+  }
+
+  /* ===================== QUEUE + MODEL RUN ===================== */
+  let running=false;
+  async function runQueue(){
+    if(running||!model) return; running=true;
+    for(const it of items){
+      if(it.status!=='queued') continue;
+      it.status='working'; setCardState(it); refreshBar(); await new Promise(r=>requestAnimationFrame(r));
+      try{ await runModel(it); it.status='done'; recut(it); }
+      catch(e){ console.error('cutout failed', it.name, e); it.status='error'; }
+      setCardState(it); refreshBar();
+    }
+    running=false;
+  }
+  async function runModel(it){
+    const url=URL.createObjectURL(it.file);
+    try{
+      let image=await tf.RawImage.fromURL(url);
+      if(defaults.maxdim>0 && Math.max(image.width,image.height)>defaults.maxdim){
+        const s=defaults.maxdim/Math.max(image.width,image.height);
+        image=await image.resize(Math.round(image.width*s), Math.round(image.height*s));
+      }
+      const { pixel_values }=await processor(image);
+      const { output }=await model({ input:pixel_values });
+      const maskImg=await tf.RawImage.fromTensor(output[0].mul(255).to('uint8')).resize(image.width, image.height);
+      const W=image.width, H=image.height;
+      const mask=new Uint8Array(W*H), mch=maskImg.channels;
+      for(let i=0;i<W*H;i++) mask[i]=maskImg.data[i*mch];
+      const src=new Uint8ClampedArray(W*H*4), px=image.data, ch=image.channels;
+      for(let i=0;i<W*H;i++){ src[i*4]=px[i*ch]; src[i*4+1]=px[i*ch+1]; src[i*4+2]=px[i*ch+2]; src[i*4+3]=255; }
+      it.W=W; it.H=H; it.mask=mask; it.src=new ImageData(src,W,H);
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  /* ===================== THE CUT ===================== */
+  function smoothstep(e0,e1,x){ let t=(x-e0)/(e1-e0); t=t<0?0:t>1?1:t; return t*t*(3-2*t); }
+  function buildAlpha(it){
+    const { W,H,mask }=it, s=it.s;
+    const c=s.cutoff/100*255, sw=Math.max(0.5, s.soft/100*255);
+    let lo=c-sw, hi=c+sw; if(hi<=lo) hi=lo+1;
+    const a=new Uint8ClampedArray(W*H);
+    for(let i=0;i<W*H;i++) a[i]=smoothstep(lo,hi,mask[i])*255;
+    if(it.edit){
+      const ed=it.edit.getContext('2d',{willReadFrequently:true}).getImageData(0,0,W,H).data;
+      for(let i=0;i<W*H;i++){ const pa=ed[i*4+3]; if(pa>10){ if(ed[i*4]>ed[i*4+1]) a[i]=0; else a[i]=255; } }
+    }
+    if(s.stray==='prune'||s.stray==='largest') pruneIslands(a,W,H,s.stray,s.strayAmt);
+    return a;
+  }
+  function pruneIslands(alpha,W,H,mode,amtPct){
+    const N=W*H, labels=new Int32Array(N).fill(-1), stack=new Int32Array(N), sizes=[]; let n=0;
+    for(let s0=0;s0<N;s0++){
+      if(alpha[s0]<=10||labels[s0]!==-1) continue;
+      let sp=0; stack[sp++]=s0; labels[s0]=n; let size=0;
+      while(sp>0){ const p=stack[--sp]; size++; const x=p%W, y=(p-x)/W;
+        if(x>0){ const q=p-1; if(alpha[q]>10&&labels[q]===-1){ labels[q]=n; stack[sp++]=q; } }
+        if(x<W-1){ const q=p+1; if(alpha[q]>10&&labels[q]===-1){ labels[q]=n; stack[sp++]=q; } }
+        if(y>0){ const q=p-W; if(alpha[q]>10&&labels[q]===-1){ labels[q]=n; stack[sp++]=q; } }
+        if(y<H-1){ const q=p+W; if(alpha[q]>10&&labels[q]===-1){ labels[q]=n; stack[sp++]=q; } } }
+      sizes[n++]=size;
+    }
+    if(n<=1) return;
+    let mx=0; for(const s of sizes) if(s>mx) mx=s;
+    const keep=new Uint8Array(n);
+    if(mode==='largest'){ for(let i=0;i<n;i++) keep[i]=sizes[i]===mx?1:0; }
+    else { const min=mx*(amtPct/100); for(let i=0;i<n;i++) keep[i]=sizes[i]>=min?1:0; }
+    for(let i=0;i<N;i++){ const l=labels[i]; if(l!==-1&&!keep[l]) alpha[i]=0; }
+  }
+  function composeCanvas(it){
+    const { W,H,src }=it, s=it.s;
+    const alpha=buildAlpha(it);
+    const cv=document.createElement('canvas'); cv.width=W; cv.height=H; const ctx=cv.getContext('2d');
+    const out=ctx.createImageData(W,H), sp=src.data;
+    for(let i=0;i<W*H;i++){ out.data[i*4]=sp[i*4]; out.data[i*4+1]=sp[i*4+1]; out.data[i*4+2]=sp[i*4+2]; out.data[i*4+3]=alpha[i]; }
+    ctx.putImageData(out,0,0);
+    let result=cv;
+    if(s.bg!=='transparent'){ const bg=document.createElement('canvas'); bg.width=W; bg.height=H; const bctx=bg.getContext('2d');
+      bctx.fillStyle=s.bg==='white'?'#ffffff':s.color; bctx.fillRect(0,0,W,H); bctx.drawImage(cv,0,0); result=bg; }
+    if(s.trim&&s.bg==='transparent') result=trimTransparent(result);
+    return result;
+  }
+  function trimTransparent(canvas){
+    const ctx=canvas.getContext('2d',{willReadFrequently:true}); const { width:W, height:H }=canvas, d=ctx.getImageData(0,0,W,H).data;
+    let minX=W,minY=H,maxX=0,maxY=0,found=false;
+    for(let y=0;y<H;y++) for(let x=0;x<W;x++) if(d[(y*W+x)*4+3]>8){ found=true; if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y; }
+    if(!found) return canvas;
+    const pad=4; minX=Math.max(0,minX-pad); minY=Math.max(0,minY-pad); maxX=Math.min(W-1,maxX+pad); maxY=Math.min(H-1,maxY+pad);
+    const w=maxX-minX+1, h=maxY-minY+1; const c2=document.createElement('canvas'); c2.width=w; c2.height=h;
+    c2.getContext('2d').drawImage(canvas,minX,minY,w,h,0,0,w,h); return c2;
+  }
+  function recut(it){ const c=composeCanvas(it); return new Promise(res=>c.toBlob(b=>{ it.blob=b; res(b); },'image/png')); }
+
+  /* ===================== LOUPE ===================== */
+  const loupe=$('loupe'), stage=$('stage'), preview=$('preview'), pctx=preview.getContext('2d'), brushRing=$('brushRing');
+  let cur=null, tool='move';
+  const view={ k:1, tx:0, ty:0 };
+  const base={ bx:0, by:0, pxPerImg:1 };
+  const poly={ pts:[], closed:false, drag:-1 };
+
+  function openLoupe(it){
+    cur=it; tool='move'; poly.pts=[]; poly.closed=false; poly.drag=-1;
+    $('dCutoff').value=it.s.cutoff; $('dCutoffV').textContent=it.s.cutoff;
+    $('dSoft').value=it.s.soft; $('dSoftV').textContent=it.s.soft;
+    setStrayUI(it.s.stray, it.s.strayAmt);
+    setTool('move');
+    document.body.classList.add('locked');
+    loupe.classList.add('open');
+    drawPreview();
+    requestAnimationFrame(fitView);
+    updateNav(); updatePolyButtons();
+  }
+  function closeLoupe(){ loupe.classList.remove('open'); document.body.classList.remove('locked'); setTool('move'); cur=null; brushRing.style.display='none'; }
+  $('loupeClose').addEventListener('click', closeLoupe);
+  loupe.addEventListener('mousedown', e=>{ if(e.target===loupe) closeLoupe(); });
+  document.addEventListener('keydown', e=>{
+    if(!loupe.classList.contains('open')) return;
+    if(e.key==='Escape'){ if(poly.pts.length){ poly.pts=[]; poly.closed=false; updatePolyButtons(); drawPreview(); } else closeLoupe(); }
+    else if(e.key==='ArrowLeft'&&!poly.pts.length) step(-1);
+    else if(e.key==='ArrowRight'&&!poly.pts.length) step(1);
+    else if((e.key==='Backspace'||e.key==='z')&&tool==='lasso'){ undoPoint(); }
+  });
+
+  /* ---- view transform ---- */
+  function applyView(){ clampView(); preview.style.transformOrigin='0 0'; preview.style.transform=`translate(${view.tx}px,${view.ty}px) scale(${view.k})`; updateZoomLabel(); }
+  function fitView(){ view.k=1; view.tx=0; view.ty=0; preview.style.transform='none';
+    const r=preview.getBoundingClientRect(); base.bx=r.left; base.by=r.top; base.pxPerImg=r.width/cur.W; updateZoomLabel(); }
+  function clampView(){
+    if(view.k<=1.001){ view.tx=0; view.ty=0; return; }
+    const s=stage.getBoundingClientRect(); const w=cur.W*base.pxPerImg*view.k, h=cur.H*base.pxPerImg*view.k, m=60;
+    view.tx=Math.min(s.right-m-base.bx, Math.max(s.left+m-base.bx-w, view.tx));
+    view.ty=Math.min(s.bottom-m-base.by, Math.max(s.top+m-base.by-h, view.ty));
+  }
+  function updateZoomLabel(){ $('zoomLabel').textContent=Math.round(view.k*100)+'%'; }
+  function screenToImg(sx,sy){ const lx=(sx-base.bx-view.tx)/view.k, ly=(sy-base.by-view.ty)/view.k;
+    return { x:Math.max(0,Math.min(cur.W, lx/base.pxPerImg)), y:Math.max(0,Math.min(cur.H, ly/base.pxPerImg)) }; }
+  function imgToScreen(x,y){ return { x:base.bx+view.tx+x*base.pxPerImg*view.k, y:base.by+view.ty+y*base.pxPerImg*view.k }; }
+  $('fitBtn').addEventListener('click', fitView);
+  stage.addEventListener('wheel', e=>{ if(!cur) return; e.preventDefault();
+    const f=1 - e.deltaY*0.0015; zoomAround(e.clientX, e.clientY, view.k*f); }, { passive:false });
+  function zoomAround(sx,sy,newK){ newK=Math.min(8,Math.max(1,newK));
+    const lx=(sx-base.bx-view.tx)/view.k, ly=(sy-base.by-view.ty)/view.k;
+    view.k=newK; view.tx=sx-base.bx-lx*newK; view.ty=sy-base.by-ly*newK; applyView(); }
+
+  /* ---- render preview (image + polygon overlay baked in so it tracks zoom) ---- */
+  function drawPreview(){
+    if(!cur) return; const { W,H }=cur;
+    const alpha=buildAlpha(cur);
+    preview.width=W; preview.height=H;
+    const img=pctx.createImageData(W,H), sp=cur.src.data;
+    for(let i=0;i<W*H;i++){ img.data[i*4]=sp[i*4]; img.data[i*4+1]=sp[i*4+1]; img.data[i*4+2]=sp[i*4+2]; img.data[i*4+3]=alpha[i]; }
+    if(cur.s.bg!=='transparent'){
+      pctx.save(); pctx.fillStyle=cur.s.bg==='white'?'#fff':cur.s.color; pctx.fillRect(0,0,W,H); pctx.restore();
+      const t=document.createElement('canvas'); t.width=W; t.height=H; t.getContext('2d').putImageData(img,0,0); pctx.drawImage(t,0,0);
+    } else pctx.putImageData(img,0,0);
+    if(tool==='lasso' && poly.pts.length) drawPolygon();
+  }
+  function drawPolygon(){
+    const r=Math.max(6, cur.W*0.011), lw=Math.max(2, cur.W*0.004);
+    pctx.save();
+    pctx.lineWidth=lw; pctx.strokeStyle='#2C877C'; pctx.setLineDash([lw*3, lw*2]);
+    pctx.beginPath(); pctx.moveTo(poly.pts[0].x, poly.pts[0].y);
+    for(let i=1;i<poly.pts.length;i++) pctx.lineTo(poly.pts[i].x, poly.pts[i].y);
+    if(poly.closed) pctx.closePath();
+    pctx.stroke();
+    if(poly.closed){ pctx.setLineDash([]); pctx.fillStyle='rgba(44,135,124,0.16)'; pctx.fill(); }
+    pctx.setLineDash([]);
+    for(let i=0;i<poly.pts.length;i++){ const p=poly.pts[i];
+      pctx.beginPath(); pctx.arc(p.x,p.y,r,0,Math.PI*2);
+      pctx.fillStyle = (i===0 && !poly.closed && poly.pts.length>=3) ? '#A8432B' : '#1F5C55';
+      pctx.fill(); pctx.lineWidth=lw*0.7; pctx.strokeStyle='#EDEBE4'; pctx.stroke(); }
+    pctx.restore();
+  }
+
+  let commitTimer; function commitDebounced(){ clearTimeout(commitTimer); commitTimer=setTimeout(()=>{ if(cur){ recut(cur).then(()=>refreshThumb(cur)); } },150); }
+  let rafPending=false; function drawThrottled(){ if(rafPending) return; rafPending=true; requestAnimationFrame(()=>{ rafPending=false; drawPreview(); }); }
+
+  /* ---- matte + stray controls ---- */
+  $('dCutoff').addEventListener('input', e=>{ if(!cur) return; cur.s.cutoff=+e.target.value; cur.touched=true; $('dCutoffV').textContent=e.target.value; drawThrottled(); commitDebounced(); });
+  $('dSoft').addEventListener('input', e=>{ if(!cur) return; cur.s.soft=+e.target.value; cur.touched=true; $('dSoftV').textContent=e.target.value; drawThrottled(); commitDebounced(); });
+  function setStrayUI(mode, amt){
+    [...$('strayMode').children].forEach(b=>b.setAttribute('aria-pressed', b.dataset.stray===mode));
+    const show=mode==='prune'; $('strayAmtRow').style.display=show?'flex':'none'; $('dStray').style.display=show?'':'none';
+    $('dStray').value=amt??5; $('dStrayV').textContent=($('dStray').value)+'%';
+  }
+  $('strayMode').addEventListener('click', e=>{ const b=e.target.closest('button'); if(!b||!cur) return;
+    cur.s.stray=b.dataset.stray; cur.touched=true; setStrayUI(cur.s.stray, cur.s.strayAmt); drawPreview(); commitDebounced(); });
+  $('dStray').addEventListener('input', e=>{ if(!cur) return; cur.s.strayAmt=+e.target.value; cur.touched=true; $('dStrayV').textContent=e.target.value+'%'; drawThrottled(); commitDebounced(); });
+
+  /* ---- tool switching ---- */
+  function setTool(t){
+    tool=t;
+    [...$('toolMode').children].forEach(b=>b.setAttribute('aria-pressed', b.dataset.tool===t));
+    $('lassoBtn').setAttribute('aria-pressed', t==='lasso');
+    $('brushControls').style.display = (t==='erase'||t==='restore') ? '' : 'none';
+    $('lassoControls').style.display = (t==='lasso') ? '' : 'none';
+    stage.classList.toggle('draw', t!=='move');
+    brushRing.style.display='none';
+    if(t!=='lasso'){ poly.pts=[]; poly.closed=false; poly.drag=-1; }
+    drawPreview(); updatePolyButtons();
+  }
+  $('toolMode').addEventListener('click', e=>{ const b=e.target.closest('button'); if(!b) return; setTool(b.dataset.tool); });
+  $('lassoBtn').addEventListener('click', ()=>setTool('lasso'));
+
+  /* ---- brush ---- */
+  let brushSize=60, painting=false;
+  $('dBrush').addEventListener('input', e=>{ brushSize=+e.target.value; $('dBrushV').textContent=e.target.value; });
+  function ensureEdit(it){ if(it.edit) return it.edit; const c=document.createElement('canvas'); c.width=it.W; c.height=it.H; it.edit=c; return c; }
+  function paintAt(sx,sy){
+    if(!cur||(tool!=='erase'&&tool!=='restore')) return;
+    const p=screenToImg(sx,sy); const ctx=ensureEdit(cur).getContext('2d');
+    ctx.fillStyle = tool==='erase' ? 'rgba(255,0,0,1)' : 'rgba(0,255,0,1)';
+    ctx.beginPath(); ctx.arc(p.x,p.y, brushSize/2, 0, Math.PI*2); ctx.fill();
+    cur.touched=true; drawThrottled();
+  }
+
+  /* ---- pen / lasso ---- */
+  function hitAnchor(sx,sy){ const th=22; for(let i=0;i<poly.pts.length;i++){ const s=imgToScreen(poly.pts[i].x,poly.pts[i].y);
+    if(Math.hypot(s.x-sx,s.y-sy)<=th) return i; } return -1; }
+  function lassoDown(sx,sy){
+    const hit=hitAnchor(sx,sy);
+    if(poly.closed){ if(hit>=0) poly.drag=hit; return; }
+    if(hit===0 && poly.pts.length>=3){ poly.closed=true; poly.drag=-1; updatePolyButtons(); drawPreview(); return; }
+    if(hit>=0){ poly.drag=hit; return; }
+    const p=screenToImg(sx,sy); poly.pts.push({x:p.x,y:p.y}); updatePolyButtons(); drawPreview();
+  }
+  function lassoMove(sx,sy){ if(poly.drag<0) return; const p=screenToImg(sx,sy); poly.pts[poly.drag]={x:p.x,y:p.y}; drawThrottled(); }
+  function lassoUp(){ poly.drag=-1; }
+  function undoPoint(){ if(!poly.pts.length) return; if(poly.closed) poly.closed=false; else poly.pts.pop(); updatePolyButtons(); drawPreview(); }
+  $('undoPt').addEventListener('click', undoPoint);
+  $('clearPoly').addEventListener('click', ()=>{ poly.pts=[]; poly.closed=false; poly.drag=-1; updatePolyButtons(); drawPreview(); });
+  function updatePolyButtons(){ const ok=poly.closed && poly.pts.length>=3; $('eraseInside').disabled=!ok; $('keepInside').disabled=!ok; }
+  function polyPath(){ const path=new Path2D(); path.moveTo(poly.pts[0].x,poly.pts[0].y); for(let i=1;i<poly.pts.length;i++) path.lineTo(poly.pts[i].x,poly.pts[i].y); path.closePath(); return path; }
+  function bakePoly(mode){
+    if(!(poly.closed&&poly.pts.length>=3)) return;
+    const c=ensureEdit(cur), ctx=c.getContext('2d'), path=polyPath();
+    if(mode==='erase'){ ctx.fillStyle='rgba(255,0,0,1)'; ctx.fill(path); }
+    else { const t=document.createElement('canvas'); t.width=cur.W; t.height=cur.H; const tc=t.getContext('2d');
+      tc.fillStyle='rgba(255,0,0,1)'; tc.fillRect(0,0,cur.W,cur.H);
+      tc.globalCompositeOperation='destination-out'; tc.fill(path);
+      ctx.drawImage(t,0,0); }
+    cur.touched=true; poly.pts=[]; poly.closed=false; poly.drag=-1; updatePolyButtons(); drawPreview(); commitDebounced();
+  }
+  $('eraseInside').addEventListener('click', ()=>bakePoly('erase'));
+  $('keepInside').addEventListener('click', ()=>bakePoly('keep'));
+
+  /* ---- pointer routing: pen/mouse draw, fingers navigate, palm ignored ---- */
+  const pointers=new Map();
+  let pinch=null, panLast=null;
+  function touchList(){ const a=[]; for(const [id,p] of pointers) if(p.type==='touch') a.push({id,...p}); return a; }
+  function penActive(){ for(const p of pointers.values()) if(p.type==='pen') return true; return false; }
+
+  preview.addEventListener('pointerdown', e=>{
+    if(!cur) return;
+    pointers.set(e.pointerId, { type:e.pointerType, x:e.clientX, y:e.clientY });
+    if(e.pointerType==='touch'){
+      if(penActive()) return;                      // palm / stray finger while drawing → ignore
+      const ts=touchList();
+      if(ts.length>=2){ startPinch(ts); panLast=null; }
+      else panLast={ x:e.clientX, y:e.clientY };
+      return;
+    }
+    // pen or mouse
+    e.preventDefault(); preview.setPointerCapture(e.pointerId);
+    if(tool==='move') panLast={ x:e.clientX, y:e.clientY };
+    else if(tool==='erase'||tool==='restore'){ painting=true; paintAt(e.clientX,e.clientY); }
+    else if(tool==='lasso') lassoDown(e.clientX,e.clientY);
+  });
+  preview.addEventListener('pointermove', e=>{
+    if(!cur) return;
+    if(pointers.has(e.pointerId)) pointers.set(e.pointerId,{ type:e.pointerType, x:e.clientX, y:e.clientY });
+    if(e.pointerType==='touch'){
+      if(penActive()) return;
+      const ts=touchList();
+      if(ts.length>=2 && pinch) doPinch(ts);
+      else if(panLast){ view.tx+=e.clientX-panLast.x; view.ty+=e.clientY-panLast.y; panLast={x:e.clientX,y:e.clientY}; applyView(); }
+      return;
+    }
+    if((tool==='erase'||tool==='restore')){ // move brush ring with pen/mouse
+      const sz=brushSize*base.pxPerImg*view.k; brushRing.style.display='block';
+      brushRing.style.left=e.clientX+'px'; brushRing.style.top=e.clientY+'px'; brushRing.style.width=sz+'px'; brushRing.style.height=sz+'px';
+    }
+    if(tool==='move'&&panLast){ view.tx+=e.clientX-panLast.x; view.ty+=e.clientY-panLast.y; panLast={x:e.clientX,y:e.clientY}; applyView(); }
+    else if(painting) paintAt(e.clientX,e.clientY);
+    else if(tool==='lasso') lassoMove(e.clientX,e.clientY);
+  });
+  function endPointer(e){
+    pointers.delete(e.pointerId);
+    const ts=touchList();
+    if(ts.length<2) pinch=null;
+    if(ts.length===1) panLast={ x:ts[0].x, y:ts[0].y };
+    if(ts.length===0) panLast=null;
+    if(e.pointerType!=='touch'){
+      if(painting){ painting=false; commitDebounced(); }
+      if(tool==='lasso') lassoUp();
+    }
+  }
+  preview.addEventListener('pointerup', endPointer);
+  preview.addEventListener('pointercancel', endPointer);
+  preview.addEventListener('pointerleave', e=>{ if(e.pointerType!=='touch') brushRing.style.display='none'; });
+  // double-tap / double-click on image = reset zoom
+  let lastTap=0;
+  preview.addEventListener('pointerup', e=>{ if(e.pointerType==='touch') return; const now=Date.now(); if(now-lastTap<300 && tool==='move') fitView(); lastTap=now; });
+
+  function startPinch(ts){ const mid={ x:(ts[0].x+ts[1].x)/2, y:(ts[0].y+ts[1].y)/2 };
+    pinch={ startDist:Math.hypot(ts[0].x-ts[1].x, ts[0].y-ts[1].y), k0:view.k,
+      Lx:(mid.x-base.bx-view.tx)/view.k, Ly:(mid.y-base.by-view.ty)/view.k }; }
+  function doPinch(ts){ const mid={ x:(ts[0].x+ts[1].x)/2, y:(ts[0].y+ts[1].y)/2 };
+    const d=Math.hypot(ts[0].x-ts[1].x, ts[0].y-ts[1].y);
+    const k=Math.min(8, Math.max(1, pinch.k0 * (d/pinch.startDist)));
+    view.k=k; view.tx=mid.x-base.bx-pinch.Lx*k; view.ty=mid.y-base.by-pinch.Ly*k; applyView(); }
+
+  window.addEventListener('resize', ()=>{ if(loupe.classList.contains('open')) fitView(); });
+
+  $('resetEdits').addEventListener('click', ()=>{
+    if(!cur) return; cur.edit=null;
+    cur.s.cutoff=defaults.cutoff; cur.s.soft=defaults.soft; cur.s.stray='off'; cur.s.strayAmt=5;
+    cur.s.bg=defaults.bg; cur.s.color=defaults.color; cur.s.trim=defaults.trim; cur.touched=false;
+    poly.pts=[]; poly.closed=false;
+    $('dCutoff').value=cur.s.cutoff; $('dCutoffV').textContent=cur.s.cutoff;
+    $('dSoft').value=cur.s.soft; $('dSoftV').textContent=cur.s.soft; setStrayUI('off',5); setTool('move');
+    drawPreview(); commitDebounced();
+  });
+  $('downloadThis').addEventListener('click', ()=>{ if(cur) recut(cur).then(()=>downloadItem(cur)); });
+
+  function doneList(){ return items.filter(i=>i.status==='done'); }
+  function step(dir){ const list=doneList(); if(!list.length) return; let i=list.indexOf(cur); if(i<0) i=0; i=(i+dir+list.length)%list.length; openLoupe(list[i]); }
+  function updateNav(){ const n=doneList().length; $('prevBtn').disabled=n<2; $('nextBtn').disabled=n<2; }
+  $('prevBtn').addEventListener('click', ()=>step(-1));
+  $('nextBtn').addEventListener('click', ()=>step(1));
+
+  /* ===================== OUTPUT ===================== */
+  function downloadItem(it){ if(!it.blob) return; const a=document.createElement('a'); a.href=URL.createObjectURL(it.blob); a.download=it.outName; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000); }
+  $('zipBtn').addEventListener('click', async ()=>{
+    const done=doneList(); if(!done.length) return; const zip=new JSZip(), seen={};
+    for(const it of done){ let n=it.outName; if(seen[n]) n=n.replace(/\.png$/,`-${seen[n]}.png`); seen[it.outName]=(seen[it.outName]||0)+1; if(it.blob) zip.file(n,it.blob); }
+    const blob=await zip.generateAsync({type:'blob'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cutouts.zip'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+  });
+  const canFolder='showDirectoryPicker' in window;
+  if(!canFolder) $('folderBtn').title='This browser can\u2019t save to a folder — use Download all (.zip). On iPad, the .zip saves to Files.';
+  $('folderBtn').addEventListener('click', async ()=>{
+    const done=doneList(); if(!done.length) return;
+    if(!canFolder){ alert('This browser can\u2019t save directly to a folder. Use "Download all (.zip)" — on iPad it saves to Files/iCloud.'); return; }
+    try{ const dir=await window.showDirectoryPicker({mode:'readwrite'}); const seen={};
+      for(const it of done){ if(!it.blob) continue; let n=it.outName; if(seen[n]) n=n.replace(/\.png$/,`-${seen[n]}.png`); seen[it.outName]=(seen[it.outName]||0)+1;
+        const fh=await dir.getFileHandle(n,{create:true}); const w=await fh.createWritable(); await w.write(it.blob); await w.close(); }
+      flash($('folderBtn'), `Saved ${done.length}`);
+    }catch(e){ if(e&&e.name==='AbortError') return; console.error(e); alert('Couldn\u2019t save to that folder. Try the .zip button instead.'); }
+  });
+  $('clearBtn').addEventListener('click', ()=>{ items.forEach(i=>{ if(i.srcURL) URL.revokeObjectURL(i.srcURL); }); items.length=0; grid.innerHTML=''; grid.style.display='none'; empty.style.display='flex'; refreshBar(); });
+  function flash(btn,text){ const o=btn.textContent; btn.textContent=text; setTimeout(()=>btn.textContent=o,1600); }
+  function refreshBar(){ const done=doneList().length, total=items.length, busy=items.some(i=>i.status==='working'||i.status==='queued');
+    $('count').innerHTML= total? `<b>${done}</b> / ${total} ready${busy?' · lifting…':''}` : 'Nothing on the table yet';
+    $('clearBtn').disabled=total===0; $('zipBtn').disabled=done===0; $('folderBtn').disabled=done===0; }
+  refreshBar();
+</script>
