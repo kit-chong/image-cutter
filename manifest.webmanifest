@@ -1,0 +1,15 @@
+{
+  "name": "Cutting Table",
+  "short_name": "Cutting Table",
+  "description": "Batch background remover and cutout tool — runs entirely on your device.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#EDEBE4",
+  "theme_color": "#1F5C55",
+  "icons": [
+    { "src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

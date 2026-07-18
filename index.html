@@ -30,6 +30,14 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
 <title>Cutting Table</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1F5C55">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Cutting Table">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
@@ -238,6 +246,7 @@
   <span class="grow"></span>
   <button class="btn ghost" id="clearBtn" disabled>Clear table</button>
   <button class="btn" id="zipBtn" disabled>Download all (.zip)</button>
+  <button class="btn" id="savePhotosAll" style="display:none;" disabled>Save all to Photos</button>
   <button class="btn primary" id="folderBtn" disabled>Save all to folder…</button>
 </div>
 
@@ -303,7 +312,8 @@
       </div>
       <div class="panel-foot">
         <div class="nav-row"><button class="btn" id="prevBtn">‹ Prev</button><button class="btn" id="nextBtn">Next ›</button></div>
-        <button class="btn primary" id="downloadThis">Download this PNG</button>
+        <button class="btn primary" id="savePhotosThis" style="display:none;">Save to Photos</button>
+        <button class="btn" id="downloadThis">Download this PNG</button>
       </div>
     </div>
   </div>
@@ -769,8 +779,31 @@
   });
   $('clearBtn').addEventListener('click', ()=>{ items.forEach(i=>{ if(i.srcURL) URL.revokeObjectURL(i.srcURL); }); items.length=0; grid.innerHTML=''; grid.style.display='none'; empty.style.display='flex'; refreshBar(); });
   function flash(btn,text){ const o=btn.textContent; btn.textContent=text; setTimeout(()=>btn.textContent=o,1600); }
+
+  /* ---- Save to Photos (opens the share sheet → "Save Image"; iPad / iPhone) ---- */
+  const canShareFiles = (()=>{ try{ return !!(navigator.canShare && navigator.canShare({ files:[ new File([new Uint8Array([137])], 't.png', {type:'image/png'}) ] })); }catch(_){ return false; } })();
+  if(canShareFiles){ $('savePhotosThis').style.display='block'; $('savePhotosAll').style.display=''; }
+  async function saveToPhotos(list){
+    const files = list.filter(x=>x.blob).map(x=>new File([x.blob], x.name, {type:'image/png'}));
+    if(!files.length) return;
+    if(navigator.canShare && navigator.canShare({files})){
+      try{ await navigator.share({ files, title:'Cutouts' }); }
+      catch(e){ if(e && e.name==='AbortError') return; console.warn('share failed', e); alert('Couldn\u2019t open the share sheet — use the Download button instead.'); }
+    } else { for(const x of list) if(x.blob) downloadItem({ blob:x.blob, outName:x.name }); }
+  }
+  $('savePhotosThis').addEventListener('click', ()=>{ if(cur && cur.blob) saveToPhotos([{ blob:cur.blob, name:cur.outName }]); });
+  $('savePhotosAll').addEventListener('click', ()=>{
+    const done=doneList(); if(!done.length) return; const seen={};
+    const list=done.map(it=>{ let n=it.outName; if(seen[n]) n=n.replace(/\.png$/,`-${seen[n]}.png`); seen[it.outName]=(seen[it.outName]||0)+1; return { blob:it.blob, name:n }; });
+    saveToPhotos(list);
+  });
   function refreshBar(){ const done=doneList().length, total=items.length, busy=items.some(i=>i.status==='working'||i.status==='queued');
     $('count').innerHTML= total? `<b>${done}</b> / ${total} ready${busy?' · lifting…':''}` : 'Nothing on the table yet';
-    $('clearBtn').disabled=total===0; $('zipBtn').disabled=done===0; $('folderBtn').disabled=done===0; }
+    $('clearBtn').disabled=total===0; $('zipBtn').disabled=done===0; $('folderBtn').disabled=done===0; $('savePhotosAll').disabled=done===0; }
   refreshBar();
+
+  /* ---- offline: register the service worker (https or localhost only) ---- */
+  if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost' || location.hostname==='127.0.0.1')){
+    window.addEventListener('load', ()=>{ navigator.serviceWorker.register('sw.js').catch(err=>console.warn('Offline setup skipped:', err)); });
+  }
 </script>
